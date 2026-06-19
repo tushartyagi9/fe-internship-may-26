@@ -1,8 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Item } from '../types'
-
-// Uncomment this import when you are ready to wire up the search logic:
-// import { searchItems } from '../services/mockApi'
+import { searchItems } from '../services/mockApi'
+import { useDebounce } from './useDebounce'
 
 export interface UseSearchReturn {
   query: string
@@ -13,37 +12,64 @@ export interface UseSearchReturn {
 }
 
 export function useSearch(): UseSearchReturn {
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => {
+    if (typeof window === 'undefined') return ''
+
+    return new URLSearchParams(window.location.search).get('q') ?? ''
+  })
   const [results, setResults] = useState<Item[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const debouncedQuery = useDebounce(query, 300)
+  const requestIdRef = useRef(0)
 
-  // ── TODO: Implement debounced async search ──────────────────────────────
-  //
-  // 1. DEBOUNCE (300 ms)
-  //    Wait 300 ms after the user stops typing before running the search.
-  //    Cancel any pending timer when a new keystroke arrives.
-  //    Return a cleanup function from useEffect to cancel on unmount.
-  //
-  // 2. ASYNC SEARCH
-  //    Call searchItems(query) after the debounce delay fires.
-  //    - Set isLoading = true before the call.
-  //    - On success: update results, set isLoading = false.
-  //    - On error:   store message in error, set isLoading = false.
-  //    - Empty query: return all items (or clear results -- your choice).
-  //
-  // 3. STALE-RESPONSE PREVENTION
-  //    Rapid typing causes overlapping in-flight requests.
-  //    An older response MUST NOT replace a newer one.
-  //    Example: user types "re" then quickly "react" -- if the "re" response
-  //    arrives after "react", it must be discarded.
-  //    Hint: a cancellation flag or an incrementing request-ID ref both work.
-  //
-  // 4. UNMOUNT CLEANUP
-  //    No pending timers or state updates should run after the hook unmounts.
-  //
-  // You will need useEffect and useRef from React.
-  // ───────────────────────────────────────────────────────────────────────
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+
+    const url = new URL(window.location.href)
+
+    if (query) {
+      url.searchParams.set('q', query)
+    } else {
+      url.searchParams.delete('q')
+    }
+
+    window.history.replaceState(null, '', url)
+  }, [query])
+
+  useEffect(() => {
+    const requestId = ++requestIdRef.current
+    let isActive = true
+
+    async function performSearch() {
+      setIsLoading(true)
+      setError(null)
+
+      try {
+        const items = await searchItems(debouncedQuery)
+
+        if (isActive && requestId === requestIdRef.current) {
+          setResults(items)
+        }
+      } catch (err) {
+        if (isActive && requestId === requestIdRef.current) {
+          const message = err instanceof Error ? err.message : 'Something went wrong while searching.'
+          setError(message)
+          setResults([])
+        }
+      } finally {
+        if (isActive && requestId === requestIdRef.current) {
+          setIsLoading(false)
+        }
+      }
+    }
+
+    performSearch()
+
+    return () => {
+      isActive = false
+    }
+  }, [debouncedQuery])
 
   return { query, setQuery, results, isLoading, error }
 }
